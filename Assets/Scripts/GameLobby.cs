@@ -92,7 +92,9 @@ public class GameLobby : MonoBehaviour
     private async Task<Allocation> AllocateRelay()
     {
         // 失败交给 CreateLobby 统一处理，不能返回 null 后继续创建流程。
-        return await RelayService.Instance.CreateAllocationAsync(GameMultiplayer.MAX_PLAYERS_AMOUNT - 1);
+        Allocation allocation = await RelayService.Instance.CreateAllocationAsync(GameMultiplayer.MAX_PLAYERS_AMOUNT - 1);
+        Debug.Log($"[Relay] Allocation region: {allocation.Region}");
+        return allocation;
     }
     //获取Relay join code
     private async Task<string> GetRelayJoinCode(Allocation allocation)
@@ -407,7 +409,7 @@ public class GameLobby : MonoBehaviour
     /*逻辑是：
     - 没有任务：启动认证。
     - 任务未结束：返回正在执行的任务。
-    - 任务已经结束：重新检查初始化和授权；需要时重试。
+    - 任务已经结束：（成功与失败都会返回IsCompleted=true）重新检查初始化和授权；需要时重试。
     成功后再次调用，也不会必然重复登录，因为内部已有 IsAuthorized 检查
     */
     // 可替换执行操作以便测试；正常调用仍使用真实 UGS 认证。

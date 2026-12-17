@@ -28,6 +28,9 @@ public class MainMenuUI : MonoBehaviour
         });
         //设置时间缩放为1，确保游戏正常运行
         Time.timeScale = 1;
+        Application.runInBackground = true;
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = 60;
     }
 
 }

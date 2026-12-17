@@ -36,6 +36,8 @@ public class Player : NetworkBehaviour, IGetKitchenObject
         {
             LocalInstance = this;
             OnPlayerSpawned?.Invoke(this, EventArgs.Empty);
+            InputSystem.Instance.OnInteractAction += InputSystem_OnInteractAction;
+            InputSystem.Instance.OnInteractAlternativeAction += InputSystem_OnInteractAlternativeAction;
         }
         transform.position = spawnPositionList[GameMultiplayer.Instance.GetPlayerDataIndexFromClientId(OwnerClientId)];
         //玩家退出游戏，如果玩家手上有物品，则销毁物品
@@ -64,8 +66,7 @@ public class Player : NetworkBehaviour, IGetKitchenObject
     }
     private void Start()
     {
-        InputSystem.Instance.OnInteractAction += InputSystem_OnInteractAction;
-        InputSystem.Instance.OnInteractAlternativeAction += InputSystem_OnInteractAlternativeAction;
+        
         PlayerData playerData = GameMultiplayer.Instance.GetPlayerDataFromClientId(OwnerClientId);
         playerSurface.SetPlayerColor(GameMultiplayer.Instance.GetPlayerColor(playerData.colorID));
     }
