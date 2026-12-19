@@ -2,6 +2,7 @@
     "name": "KitchenChaos.EditorTests",
     "references": [
         "Unity.Netcode.Runtime",
+        "KitchenChaos.Orders",
         "KitchenChaos.TestSupport",
         "Unity.Services.Multiplayer",
         "Unity.Services.Core"
