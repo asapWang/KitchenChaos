@@ -19,26 +19,35 @@ public class DeliveryResultUI : MonoBehaviour
     }
     private void Start()
     {
-        DeliveryManager.Instance.OnDeliverSuccess += DeliveryManager_OnDeliverSuccess;
-        DeliveryManager.Instance.OnDeliverFail += DeliveryManager_OnDeliverFail;
+        DeliveryManager.Instance.OnDeliveryResult += DeliveryManager_OnDeliveryResult;
         this.gameObject.SetActive(false);
     }
-    private void DeliveryManager_OnDeliverFail(object sender, System.EventArgs e)
-    {
-        this.gameObject.SetActive(true);
-        animator.SetTrigger(POP_UP);
-        imgBK.color = failColor;
-        imgIcon.sprite = failSprite;
-        textMessage.text = "DELIVERY\nFAILED";
 
+    private void OnDestroy()
+    {
+        if (DeliveryManager.Instance != null)
+        {
+            DeliveryManager.Instance.OnDeliveryResult -= DeliveryManager_OnDeliveryResult;
+        }
     }
-    private void DeliveryManager_OnDeliverSuccess(object sender, System.EventArgs e)
+
+    private void DeliveryManager_OnDeliveryResult(DeliveryFeedback feedback)
     {
         this.gameObject.SetActive(true);
         animator.SetTrigger(POP_UP);
-        imgBK.color = successColor;
-        imgIcon.sprite = successSprite;
-        textMessage.text = "DELIVERY\nSUCCESS";
+
+        if (feedback.isSuccess)
+        {
+            imgBK.color = successColor;
+            imgIcon.sprite = successSprite;
+            textMessage.text = $"{feedback.scoreDelta}\nDELIVERY\nSUCCESS";
+        }
+        else
+        {
+            imgBK.color = failColor;
+            imgIcon.sprite = failSprite;
+            textMessage.text = "DELIVERY\nFAILED";
+        }
     }
     
 }

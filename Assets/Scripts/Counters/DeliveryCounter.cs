@@ -11,8 +11,8 @@ public class DeliveryCounter : BaseCounter
     {
         if (player.GetKitchenObject().TryGetPlate(out PlateKitchenObject plateKitchenObject))
         {
-            DeliveryManager.Instance.DeliverRecipe(plateKitchenObject);
-            KitchenObject.DestroyKitchenObject(player.GetKitchenObject());
+            //客户端只发起交付请求，匹配订单和销毁盘子都由服务端处理
+            DeliveryManager.Instance.RequestDeliverServerRpc(plateKitchenObject.NetworkObject);
         }
     }
 }

@@ -1,0 +1,6 @@
+{
+    "name": "KitchenChaos.Orders",
+    "references": [
+        "Unity.Netcode.Runtime"
+    ]
+}

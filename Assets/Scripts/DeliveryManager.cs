@@ -6,125 +6,203 @@ using Unity.Netcode;
 public class DeliveryManager : NetworkBehaviour
 {
     [SerializeField] private RecipeSOList recipeSOList;
-    //事件：生成订单和完成订单时都要更新订单UI
-    public event EventHandler OnRecipeSpawned;
-    public event EventHandler OnRecipeCompleted;
+    [SerializeField] private ScoreRulesSO scoreRules;
     //事件:当订单被送达时，播放送达成功的音效；当订单错误时，播放送达失败的音效
     public event EventHandler OnDeliverFail;
     public event EventHandler OnDeliverSuccess;
+    //事件：上菜结果弹窗需要显示本次得分、小费和连击倍率
+    public event Action<DeliveryFeedback> OnDeliveryResult;
 
     public static DeliveryManager Instance { get; private set; }
-    private List<RecipeSO> waitingRecipeSOList;
-    private float waitingRecipeTimer;
-    private float waitingRecipeTimerMax = 8f;
-    private int waitingRecipeCount;
-    private int waitingRecipeCountMax = 4;
-    //成功送达订单的数量
-    private int amount;
+    //服务端权威订单列表，同步给所有客户端
+    private NetworkList<OrderData> orderList;
+    //整局计分状态，默认只有服务端能改、所有客户端能读
+    private NetworkVariable<ScoreData> scoreData;
+    //新订单生命周期计时
+    private int nextOrderId;
+    private float orderSpawnTimer;
+    private float orderTimeSyncTimer;
     private void Awake()
     {
         Instance = this;
-        waitingRecipeSOList = new List<RecipeSO>();
+        orderList = new NetworkList<OrderData>();
+        scoreData = new NetworkVariable<ScoreData>();
     }
     private void Update()
     {
-        if (!IsServer) 
+        if (!IsServer)
             return;
-        waitingRecipeTimer += Time.deltaTime;
-        //加个条件，只有在游戏状态是playing的时候才生成订单
-        if (waitingRecipeTimer >= waitingRecipeTimerMax && GameManager.Instance.IsPlaying())
-        {
-            //每隔8秒生成一个新的订单
-            waitingRecipeTimer = 0f;
-            if (waitingRecipeCount < waitingRecipeCountMax)
-            {
-                //Rpc函数只能值类型，不能传递引用类型，所以这里传递订单SO的索引来生成订单
-                int waitingRecipeSOIndex = UnityEngine.Random.Range(0, recipeSOList.recipeSOs.Length);
-                //根据索引得到订单SO，并添加到等待订单列表中
-                SpawnRecipeClientRpc(waitingRecipeSOIndex);
+        //只在游戏进行中推进订单计时
+        if (!GameManager.Instance.IsPlaying())
+            return;
 
+        orderSpawnTimer += Time.deltaTime;
+        if (orderSpawnTimer >= scoreRules.orderSpawnInterval)
+        {
+            orderSpawnTimer = 0f;
+            if (orderList.Count < scoreRules.maxActiveOrders)
+            {
+                SpawnOrder();
             }
         }
-    }
-    //生成订单的ClientRpc函数，参数是订单SO的索引
-    [ClientRpc]
-    private void SpawnRecipeClientRpc(int waitingRecipeSOIndex)
-    {
-        waitingRecipeCount++;
-        waitingRecipeSOList.Add(recipeSOList.recipeSOs[waitingRecipeSOIndex]);
-        OnRecipeSpawned?.Invoke(this, EventArgs.Empty);
-        Debug.Log(waitingRecipeSOList[waitingRecipeCount - 1].recipeName);
-    }
-    public void DeliverRecipe(PlateKitchenObject plateKitchenObject)
-    {
-        for(int i = 0; i < waitingRecipeSOList.Count; i++){
-            //先判断盘子里的料理数量和订单[i]里的料理数量是否相等，如果不相等就直接去匹配下一个订单[i+1]，这样也能避免订单[i]真包含盘子里料理的情况
-            if(waitingRecipeSOList[i].kitchenObjectSOs.Length == plateKitchenObject.GetAddedKitchenObjectSOs().Count){
-                //大致思路：盘子里的每个料理都去找订单[i]里的每个料理，有不匹配的就将isContentCorrect设为false
-                bool isContentCorrect = true;
-                foreach(KitchenObjectSO kitchenObjectSO in plateKitchenObject.GetAddedKitchenObjectSOs()){
-                    //isIngredientCorrect用来判断盘子里的每个料理是否能与订单[i]里的料理匹配
-                    bool isIngredientCorrect = false;
-                    foreach(KitchenObjectSO recipeKitchenObjectSO in waitingRecipeSOList[i].kitchenObjectSOs){
-                        if(kitchenObjectSO == recipeKitchenObjectSO){
-                            //匹配成功了就直接跳出循环，去匹配盘子里的下一个料理
-                            isIngredientCorrect = true;
-                            break;
-                        }
-                    }
-                    //只要有一个料理没有匹配成功，就说明不符合这个订单[i]，isContentCorrect就直接等于false
-                    if(!isIngredientCorrect){
-                        isContentCorrect = false;
-                        break;
-                    }
-                }
-                //每个料理匹配结束后，如果isContentCorrect还是true，说明汉堡匹配成功，跳出函数
-                if(isContentCorrect){
-                    DeliverRecipeSuccessServerRpc(i);
-                    return;
-                }
-            }   
+
+        orderTimeSyncTimer += Time.deltaTime;
+        if (orderTimeSyncTimer < scoreRules.orderTimeSyncInterval)
+            return;
+
+        //每隔 orderTimeSyncInterval 秒统一扣一次时间并写回列表，实现低频同步
+        float elapsed = orderTimeSyncTimer;
+        orderTimeSyncTimer = 0f;
+
+        //倒序遍历，避免 RemoveAt 导致下标错位
+        for (int i = orderList.Count - 1; i >= 0; i--)
+        {
+            OrderData order = orderList[i];
+            order.remainingTime -= elapsed;
+            if (order.remainingTime <= 0f)
+            {
+                orderList.RemoveAt(i);
+                //订单超时，清空当前连击（不扣分，最高连击和成功数不变）
+                scoreData.Value = ScoreCalculator.ResetCombo(scoreData.Value);
+                continue;
+            }
+            orderList[i] = order;
         }
-        //汉堡匹配失败
-        DeliverRecipeFailServerRpc();
     }
-    //客户端检验订单提交成功后调用ServerRpc函数，再由ServerRpc函数调用ClientRpc函数来更新所有客户端的订单状态
+    //服务端生成一个订单并写入同步列表
+    private void SpawnOrder()
+    {
+        nextOrderId++;
+        int recipeIndex = UnityEngine.Random.Range(0, recipeSOList.recipeSOs.Length);
+        OrderData order = new OrderData
+        {
+            orderId = nextOrderId,
+            recipeIndex = recipeIndex,
+            totalTime = scoreRules.orderLifetime,
+            remainingTime = scoreRules.orderLifetime
+        };
+        orderList.Add(order);
+    }
+    //客户端请求交付盘子，服务端根据盘子内容匹配订单并销毁盘子
     [ServerRpc(RequireOwnership = false)]
-    private void DeliverRecipeSuccessServerRpc(int deliveredRecipeIndex)
+    public void RequestDeliverServerRpc(NetworkObjectReference plateNetworkObjectReference)
     {
-        DeliverRecipeSuccessClientRpc(deliveredRecipeIndex);
-    }
-    [ClientRpc]
-    private void DeliverRecipeSuccessClientRpc(int deliveredRecipeIndex)
-    {
-        Debug.Log("Recipe delivered");
-        amount++;
-        waitingRecipeSOList.RemoveAt(deliveredRecipeIndex);
-        waitingRecipeCount--;
-        OnRecipeCompleted?.Invoke(this, EventArgs.Empty);
-        OnDeliverSuccess?.Invoke(this, EventArgs.Empty);
-    }
-    //同理-订单提交失败
-    [ServerRpc(RequireOwnership = false)]
-    public void DeliverRecipeFailServerRpc()
-    {
-        DeliverRecipeFailClientRpc();
-    }
-    [ClientRpc]
-    private void DeliverRecipeFailClientRpc()
-    {
-        Debug.Log("Recipe delivery failed");
-        OnDeliverFail?.Invoke(this, EventArgs.Empty);
+        //游戏结束或非游戏阶段不再接受交付，避免结算瞬间改分
+        if (!GameManager.Instance.IsPlaying())
+            return;
+
+        if (!plateNetworkObjectReference.TryGet(out NetworkObject plateNetworkObject))
+            return;
+
+        PlateKitchenObject plate = plateNetworkObject.GetComponent<PlateKitchenObject>();
+        if (plate == null)
+            return;
+
+        //把盘子里的食材转换为下标列表，方便交给纯逻辑匹配
+        List<int> plateIngredientIndices = new List<int>();
+        foreach (KitchenObjectSO kitchenObjectSO in plate.GetAddedKitchenObjectSOs())
+        {
+            plateIngredientIndices.Add(GameMultiplayer.Instance.GetKitchenObjectSOIndex(kitchenObjectSO));
+        }
+
+        //NetworkList 不能直接作为 IReadOnlyList 传入，先复制一份订单快照
+        List<OrderData> orderSnapshot = new List<OrderData>();
+        for (int i = 0; i < orderList.Count; i++)
+        {
+            orderSnapshot.Add(orderList[i]);
+        }
+
+        int matchedOrderIndex = ScoreCalculator.FindBestOrderIndex(
+            orderSnapshot,
+            plateIngredientIndices,
+            GetRecipeIngredientIndices
+        );
+
+        bool isSuccess = matchedOrderIndex >= 0;
+        int scoreDelta = 0;
+        int tip = 0;
+        float multiplier = 1f;
+        if (isSuccess)
+        {
+            //用匹配订单当前的剩余时间计算小费和连击得分
+            OrderData matchedOrder = orderSnapshot[matchedOrderIndex];
+            DeliveryScoreResult result = ScoreCalculator.ApplySuccessfulDelivery(
+                scoreData.Value,
+                scoreRules.baseScore,
+                matchedOrder.remainingTime,
+                matchedOrder.totalTime,
+                scoreRules
+            );
+            scoreData.Value = result.scoreData;
+            orderList.RemoveAt(matchedOrderIndex);
+            scoreDelta = result.scoreDelta;
+            tip = result.tip;
+            multiplier = result.multiplier;
+        }
+        else
+        {
+            //上错菜只清空当前连击，不扣分，也不移除订单
+            scoreData.Value = ScoreCalculator.ResetCombo(scoreData.Value);
+        }
+
+        //无论成功还是失败，盘子都由服务端统一销毁
+        KitchenObject.DestroyKitchenObject(plate);
+        DeliverResultClientRpc(isSuccess, scoreDelta, tip, multiplier, scoreData.Value.comboCount);
     }
 
-    //获取当前等待订单的SO列表，方便根据这个列表来生成订单UI
-    public List<RecipeSO> GetWaitingRecipeSOList()
+    //通知所有客户端这次上菜结果，由客户端播放音效和更新弹窗
+    [ClientRpc]
+    private void DeliverResultClientRpc(bool isSuccess, int scoreDelta, int tip, float multiplier, int comboCount)
     {
-        return waitingRecipeSOList;
+        if (isSuccess)
+        {
+            OnDeliverSuccess?.Invoke(this, EventArgs.Empty);
+        }
+        else
+        {
+            OnDeliverFail?.Invoke(this, EventArgs.Empty);
+        }
+
+        OnDeliveryResult?.Invoke(new DeliveryFeedback
+        {
+            isSuccess = isSuccess,
+            scoreDelta = scoreDelta,
+            tip = tip,
+            multiplier = multiplier,
+            comboCount = comboCount
+        });
     }
-    //获取成功送达订单的数量
-    public int GetAmount()
+
+    //把配方转换为食材下标列表，供 ScoreCalculator 匹配使用
+    private IReadOnlyList<int> GetRecipeIngredientIndices(int recipeIndex)
     {
-        return amount;
+        RecipeSO recipeSO = recipeSOList.recipeSOs[recipeIndex];
+        List<int> indices = new List<int>(recipeSO.kitchenObjectSOs.Length);
+        foreach (KitchenObjectSO kitchenObjectSO in recipeSO.kitchenObjectSOs)
+        {
+            indices.Add(GameMultiplayer.Instance.GetKitchenObjectSOIndex(kitchenObjectSO));
+        }
+        return indices;
+    }
+
+    //获取订单与计分配置
+    public ScoreRulesSO GetScoreRules()
+    {
+        return scoreRules;
+    }
+    //获取服务端权威订单列表
+    public NetworkList<OrderData> GetOrderList()
+    {
+        return orderList;
+    }
+    //获取同步的整局计分状态
+    public NetworkVariable<ScoreData> GetScoreData()
+    {
+        return scoreData;
+    }
+    //根据订单里的配方下标取出对应的配方配置
+    public RecipeSO GetRecipeSO(int recipeIndex)
+    {
+        return recipeSOList.recipeSOs[recipeIndex];
     }
 }
